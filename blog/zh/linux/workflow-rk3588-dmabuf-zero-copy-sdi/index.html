@@ -1,0 +1,132 @@
+<!DOCTYPE html><html lang="zh-cn" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DMA-BUF 零拷贝上屏之后：一个演示和两个没关的 bug · PotterWhite</title><meta name="description" content="采集缓冲经 DMA-BUF fd 直送 DRM 平面的零拷贝上屏演示，以及外部真实 SDI 信号联调阶段两个在途问题：关流触发 60 秒 RCU Stall、外部帧全部进入丢弃计数。含修复落点与未对账项，未关闭的问题不标关闭。"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="48x48" href="/favicons/favicon-48.png"><link rel="icon" type="image/svg+xml" href="/favicons/logo.svg"><script>
+    try { var t = localStorage.getItem('pw-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+  </script><script>
+    try { var z = parseFloat(localStorage.getItem('pw-zoom')); if (z && z !== 1) document.documentElement.style.zoom = z; } catch (e) {}
+  </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-35CC6ZMK7G"></script><script>(function(){const ga4Id = "G-35CC6ZMK7G";
+
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { window.dataLayer.push(arguments); }
+      gtag('js', new Date());
+      gtag('config', ga4Id, { anonymize_ip: true });
+    })();</script><link rel="stylesheet" href="/_astro/BaseLayout.BQKDXqY1.css"><link rel="stylesheet" href="/_astro/katex.Cp-YI5mj.css"></head><body><header class="topbar"><div class="wrap"><a class="brand" href="/">PotterWhite</a><nav class="nav" aria-label="主导航"><a href="/portfolio/">作品</a><a href="/blog/" aria-current="page">博客</a><a href="/about/">关于</a><a href="/contact/">联系</a></nav><a class="icon-link" href="/search/" aria-label="站内搜索"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></a><button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深浅主题"><svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg><svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></div></header><main class="wrap"><article class="article"><header class="article-head"><h1>DMA-BUF 零拷贝上屏之后：一个演示和两个没关的 bug</h1><div class="article-meta"><time datetime="2026-12-11" class="mono">2026-12-11</time><a class="pill teal" href="/blog/categories/linux/">linux</a><a class="pill teal" href="/blog/categories/bsp/">bsp</a><a class="pill teal" href="/blog/categories/v4l2/">v4l2</a></div><p class="article-desc">采集缓冲经 DMA-BUF fd 直送 DRM 平面的零拷贝上屏演示，以及外部真实 SDI 信号联调阶段两个在途问题：关流触发 60 秒 RCU Stall、外部帧全部进入丢弃计数。含修复落点与未对账项，未关闭的问题不标关闭。</p></header><div class="article-layout"><div class="article-main"><details class="article-toc-inline" data-pagefind-ignore><summary>大纲</summary><nav aria-label="本页大纲"><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-零拷贝路径同一块物理内存跨子系统流转">1. 零拷贝路径：同一块物理内存跨子系统流转</a></li><li class="d1"><a href="#两份-perf-记录以及为什么不能直接对比">两份 perf 记录，以及为什么不能直接对比</a></li><li class="d0"><a href="#2-演示四节点一镜到底">2. 演示：四节点一镜到底</a></li><li class="d0"><a href="#3-在途-bug-一关流触发-60-秒-rcu-stall">3. 在途 bug 一：关流触发 60 秒 RCU Stall</a></li><li class="d1"><a href="#31-现象">3.1 现象</a></li><li class="d1"><a href="#32-根因一个短路求值让熔断逻辑变成死代码">3.2 根因：一个短路求值让熔断逻辑变成死代码</a></li><li class="d1"><a href="#33-修复与当前状态">3.3 修复与当前状态</a></li><li class="d0"><a href="#4-在途-bug-二外部信号的帧去哪了">4. 在途 bug 二：外部信号的帧去哪了</a></li><li class="d1"><a href="#41-数学验算信号确实进来了而且就在通道-0">4.1 数学验算：信号确实进来了，而且就在通道 0</a></li><li class="d1"><a href="#42-当前断点100-丢弃零帧送达">4.2 当前断点：100% 丢弃，零帧送达</a></li><li class="d0"><a href="#5-演示不能证明的三件事">5. 演示不能证明的三件事</a></li></ul></nav></details><script type="module">(()=>{let e=document.documentElement;if(e.dataset.pwTocBound)return;e.dataset.pwTocBound=`1`;let t=Array.from(document.querySelectorAll(`[data-pw-toc] a[href^="#"]`));if(!t.length)return;let n=e=>{let t=e.hash.slice(1);try{return decodeURIComponent(t)}catch{return t}},r=Array.from(new Set(t.map(n))).map(e=>document.getElementById(e)).filter(Boolean);if(!r.length)return;let i=document.querySelector(`.article-toc`),a=t.filter(e=>e.closest(`.article-toc`)!==null),o=``,s=e=>{for(let r of t)n(r)===e?r.setAttribute(`aria-current`,`true`):r.removeAttribute(`aria-current`);if(e!==o&&(o=e,i&&i.scrollHeight>i.clientHeight+4)){let t=a.find(t=>n(t)===e);if(t){let e=i.getBoundingClientRect(),n=t.getBoundingClientRect();(n.top<e.top+8||n.bottom>e.bottom-8)&&t.scrollIntoView({block:`nearest`})}}},c=0,l=()=>{c=0;let e=r[0];for(let t of r)if(t.getBoundingClientRect().top<=84)e=t;else break;window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4&&(e=r[r.length-1]),s(e.id)},u=()=>{c||=requestAnimationFrame(l)};window.addEventListener(`scroll`,u,{passive:!0}),window.addEventListener(`resize`,u),document.querySelectorAll(`.article-toc-inline a[href^="#"]`).forEach(e=>{e.addEventListener(`click`,()=>{let t=e.closest(`details`);t&&(t.open=!1)})}),l()})();</script><div class="pw-prose"><blockquote>
+<p>这篇分两半：前一半是已经成立的零拷贝上屏演示，后一半是外部真实信号联调中两个还没关的 bug。
+演示基于 FPGA 内部彩条比特流；一切”产品可用”的结论都要等外部 SDI 信号打通之后才能下，这条界线全文不变。</p>
+</blockquote>
+<h2 id="1-零拷贝路径同一块物理内存跨子系统流转">1. 零拷贝路径：同一块物理内存跨子系统流转</h2>
+<p>传统路径里，一帧要经过两次搬运：FPGA DMA 写进采集缓冲，kthread 再 <code>memcpy</code> 进 V4L2 输出缓冲，显示侧又取一次。</p>
+<p>DMA-BUF 路径把中间两次拷贝删掉：</p>
+<ol>
+<li>采集端 videobuf2 队列开 <code>VB2_DMABUF</code>，缓冲具备跨设备共享资格</li>
+<li>用户态通过 <code>VIDIOC_EXPBUF</code> 把某个槽位导出成一个 fd，内核里对应的实体是 <code>/dmabuf:&#x3C;ino>-&#x3C;comm></code></li>
+<li>DRM 侧以这个 fd 导入作为 framebuffer，采集端写、显示端读，物理页始终是同一批</li>
+<li>同时补上 <code>VIDIOC_G/S_PARM</code> 帧率契约，固定上报 60fps（<code>timeperframe = 1/60</code>），FFmpeg 打开设备不再报 unknown framerate</li>
+</ol>
+<p>导出能力用 Python 直接打 ioctl 验证过，fd 取出后穿透内核能看到真实文件实体，证明导出的不是包装句柄，是正经由内核 dma-buf 子系统记账的共享缓冲。</p>
+<h3 id="两份-perf-记录以及为什么不能直接对比">两份 perf 记录，以及为什么不能直接对比</h3>
+<p>摸底时留了两份 <code>perf stat</code>。第一份是改造前、300 帧：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>193.97 msec task-clock</span></span>
+<span class="line"><span>348,383,403 cycles</span></span>
+<span class="line"><span>372,919,011 instructions   (1.07 insn/cycle)</span></span></code></pre>
+<p>第二份是改造后、120 帧：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>172.18 msec task-clock</span></span>
+<span class="line"><span>278,379,679 cycles</span></span>
+<span class="line"><span>279,018,531 instructions   (1.00 insn/cycle)</span></span></code></pre>
+<p>两份的帧数不同（300 vs 120），而且 FFmpeg 这条 <code>-f null</code> 测试路径并不消费 EXPBUF 导出的 fd，严格说它不是零拷贝收益的对照实验。零拷贝的直接证据是导出 fd 的内核实体和下面的一镜到底演示，这两份 perf 只作为当时的 CPU 开销底数留存，不拿它算提升百分比。</p>
+<h2 id="2-演示四节点一镜到底">2. 演示：四节点一镜到底</h2>
+<figure class="pw-figure">
+<video controls preload="metadata" playsinline src="/2026/rk3588-pcie-bringup/stage5/v4l2-drm-dsi-colorbar-onetake.mp4"></video>
+<figcaption>FPGA 内部彩条信号：四个 V4L2 采集节点依次取流，经 DMA-BUF 零拷贝直出 DSI-1。画面中的 InterruptedError 是 Ctrl+C 中断取帧 ioctl 时内核返回的 EINTR，不是驱动崩溃。</figcaption>
+</figure>
+<p>读图三点：</p>
+<ol>
+<li>四个采集节点的切换顺序，每次切换画面随节点变化</li>
+<li>屏幕角上的实时帧率读数，均为 60.0 fps</li>
+<li>中断信号只在主动 Ctrl+C 时出现，取流过程无报错</li>
+</ol>
+<p>口径锁死：这是 FPGA <strong>内部彩条</strong>信号，不是外部真实信号；视频只证明彩条流在这条零拷贝管线上端到端成立。</p>
+<h2 id="3-在途-bug-一关流触发-60-秒-rcu-stall">3. 在途 bug 一：关流触发 60 秒 RCU Stall</h2>
+<h3 id="31-现象">3.1 现象</h3>
+<p>切到外部 SDI 比特流后，<code>v4l2-ctl</code> 采集不到任何完成中断（全部 MSI 向量计数为 0）。进程退出时，kthread 正常停了，随后整个进程卡在内核态整整 60 秒，触发 RCU Stall：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[  98.635039] Device released by PID 1132 (v4l2-ctl)</span></span>
+<span class="line"><span>[  98.635150] DMA kthread-[0] stopped successfully</span></span>
+<span class="line"><span>[ 158.642605] rcu: INFO: rcu_sched detected stalls on CPUs/tasks:</span></span>
+<span class="line"><span>[ 158.642668] task:v4l2-ctl   state:R  running task   pid: 1132</span></span></code></pre>
+<p>调用栈反复出现在 <code>rdChReg32 → __delay → rdChReg32</code> 之间，CPU 3 处于关中断、不可调度状态。</p>
+<p>另一轮复现留下了完整的 stall 现场（与上面的时间戳来自不同轮次，死循环签名一致：关流后约 1 秒先报假超时，第 60 秒 stall 爆发）：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[ 1521.550968] timeout ep still busy..failed</span></span>
+<span class="line"><span>[ 1581.557584] rcu: INFO: rcu_sched detected stalls on CPUs/tasks:</span></span>
+<span class="line"><span>[ 1581.557602] rcu:  3-...0: (0 ticks this GP) idle=cde/1/0x4000000000000000</span></span>
+<span class="line"><span>[ 1581.557620] task:v4l2-ctl   state:R  running task   pid: 7281</span></span>
+<span class="line"><span>[ 1581.557638]  __switch_to+0xf8/0x150</span></span>
+<span class="line"><span>[ 1581.557932]  EL2(NS) PC: rdChReg32+0x2c/0x60</span></span>
+<span class="line"><span>[ 1581.557942]  EL2(NS) PC: gdma_engine_stop+0xb4/0x170</span></span>
+<span class="line"><span>[ 1581.557951]  EL2(NS) PC: rdChReg32+0x2c/0x60</span></span>
+<span class="line"><span>[ 1581.558129]  EL2(NS) PC: __delay+0x0/0xb0</span></span></code></pre>
+<p><code>state:R</code> 说明进程不是睡在锁上，是正在 CPU 上空转。同一份日志里，CPU 3 的 arch_timer 中断计数在连续两秒之间增量为零，本地硬中断确实被关死了。</p>
+<h3 id="32-根因一个短路求值让熔断逻辑变成死代码">3.2 根因：一个短路求值让熔断逻辑变成死代码</h3>
+<p>停流路径持 <code>spin_lock_irqsave</code> 进引擎停止函数，里面有个轮询 <code>DMA_BUSY</code> 清零的 do-while，预算 100 次：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="c"><code><span class="line"><span>if (i &#x26;&#x26; (i++ % 2) == 0) {</span></span>
+<span class="line"><span>    pr_err("stop dma engine, dma_still busy status = 0x%08x\n", reg_status);</span></span>
+<span class="line"><span>}</span></span>
+<span class="line"><span>} while (reg_status &#x26; BIT_CHANNEL_STATUS_DMA_BUSY &#x26;&#x26; i &#x3C; 100);</span></span></code></pre>
+<p><code>i</code> 初值是 0。<code>&#x26;&#x26;</code> 左侧为假时短路，右侧的 <code>i++</code> 永远不执行，<code>i</code> 恒为 0，<code>i &#x3C; 100</code> 永远成立。彩条流正常时 <code>DMA_BUSY</code> 第一次轮询就清零，走不到这个雷；外部信号异常时 <code>DMA_BUSY</code> 一直挂着，死循环当场引爆——自旋锁关中断，60 秒后 RCU 宽限期告破。</p>
+<p>前奏还有两处位运算缺陷：flush 掩码漏了取反（<code>&#x26; mask</code> 应为 <code>&#x26; ~mask</code>，会误伤并发通道的使能位）；idle 判定右移后没做单 bit 掩码，四通道全空闲时读到 <code>0xF</code> 而不是 1，白等 1 秒并打印假超时。</p>
+<h3 id="33-修复与当前状态">3.3 修复与当前状态</h3>
+<p>三处修复：</p>
+<ol>
+<li><code>i++</code> 移出短路条件，100 次熔断真正生效，超时走原有的 Force stop 兜底</li>
+<li>flush 掩码改 <code>&#x26; ~mask</code>，idle 判定补 <code>&#x26; 0x1</code></li>
+<li>HAL 拆成 stop 与 flush 两个接口，停流顺序对齐原厂参考程序：先拉低 Run Control，再停上游源、抓拍统计，最后 Channel Reset</li>
+</ol>
+<p>软件侧的放大器已经修复落地。但 <code>DMA_BUSY</code> 为什么不消、为什么一帧完成中断都没有，属于 FPGA 外部 SDI 路径的硬件触发源，要等解除死锁后读寄存器对账。判定标准两条（毫秒级安全返回 + 锁定零中断根因）只满足了第一条，缺陷单不标关闭。</p>
+<h2 id="4-在途-bug-二外部信号的帧去哪了">4. 在途 bug 二：外部信号的帧去哪了</h2>
+<p>修复死循环后，终于能正常跑完采集并读到完整统计，于是先回答一个更基础的问题：外部信号到底进 FPGA 没有。</p>
+<h3 id="41-数学验算信号确实进来了而且就在通道-0">4.1 数学验算：信号确实进来了，而且就在通道 0</h3>
+<p>四个通道轮测，只有通道 0 的丢弃计数在涨。两次测试：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>第 1 次：使能 11.86s，cb_drop = 0x2c7 = 711   → 711 / 11.86 ≈ 59.95 fps</span></span>
+<span class="line"><span>第 2 次：使能 17.21s，cb_drop = 0x407 = 1031  → 1031 / 17.21 ≈ 59.92 fps</span></span></code></pre>
+<p>两次不同时长都和 60fps 严丝合缝。通道 1/2/3 三个计数全零，符合只接了一路信号源的物理事实。“接错通道”和”FPGA 前端无输入”两个怀疑同时排除。</p>
+<h3 id="42-当前断点100-丢弃零帧送达">4.2 当前断点：100% 丢弃，零帧送达</h3>
+<p>信号在 FPGA 里以 60fps 产生，但全部走进丢弃计数：</p>
+<ol>
+<li>用户逻辑侧：<code>cb_sent=0</code>、<code>cb_bp=0</code>，帧 100% 进 <code>cb_drop</code>，没有反压</li>
+<li>GDMA 侧：四个通道停机时都读到 <code>status=0x1 (DMA_BUSY)</code>、<code>ctrl=0x8 (INIT_PROC_DONE)</code>，Run Control 已清零但忙标志不回落</li>
+<li>通道 0 做过 flush Channel Reset 之后，第二次 open 还没武装 ring，<code>DMA_BUSY</code> 又已经是 1；其他通道首次打开前没有这个警告</li>
+</ol>
+<p>同一块板、同一版驱动，只换 FPGA 比特流，停机寄存器快照给出最直白的对比。外部 SDI 比特流那轮，停流路径先被 <code>DMA_BUSY</code> 挂住，轮询刷屏后走 Force stop 兜底，最终计数是零送达、2621 帧全丢：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[  155.891560] gdma_engine_stop: stop dma engine, dma_still busy status = 0x00000001   # 此行连续重复</span></span>
+<span class="line"><span>[  155.892824] gdma_engine_stop: dma engine 0-C2H0-ST still busy, reg_status = 0x00000001, reg_ctrl = 0x00000008</span></span>
+<span class="line"><span>[  155.892831] gdma_engine_stop: Force stop dma engine 0-C2H0-ST for the last time</span></span>
+<span class="line"><span>[  155.892885] channel-[0] regs: cb_ctrl=0x00000000 |cb_status=0x000f0100 |cb_sent=0x00000000 |cb_drop=0x00000a3d |cb_bp=0x00000000</span></span></code></pre>
+<p>换回内部彩条比特流跑同样的启停流程，计数完全反过来：<code>cb_sent=0x41d</code>（1053 帧）、<code>cb_drop=0</code>，停机一次通过，没有 Force stop。两组快照把问题边界钉在 FPGA 外部 SDI 路径上，主机侧采集链路在彩条流下是健康的。</p>
+<p>无 DDR 透传架构下，GDMA 开环后等一帧完整的 4,147,200 字节加 TLAST，等不到就一直挂忙。候选根因有三个（Scaler 输出与描述符长度不匹配、帧有效/行场同步异常、BAR1 使能门控或 TREADY 握手不满足），全部显式标注”待验证”，没有预埋结论。下一步是在 FPGA 侧用逻辑分析仪核对 SDI RX 到 AXI-Stream 的握手与 TLAST。</p>
+<h2 id="5-演示不能证明的三件事">5. 演示不能证明的三件事</h2>
+<ol>
+<li><strong>外部真实信号未通。</strong> 彩条流全链路成立，但外部 SDI 帧一帧都没送到内存，两个在途 bug 都挂在这</li>
+<li><strong>长时压测未做。</strong> 两万帧无丢失压测属于后续阶段，本阶段最长取证是四轮 × 240 帧</li>
+<li><strong>视频子系统合规测试未做。</strong> 现有验证是工程性取证（寄存器、计数、日志），不是合规认证</li>
+</ol>
+<p>成果和欠账都在台面上：零拷贝管线本身在彩条流上收口，外部信号联调继续。</p>
+<!--
+素材来源（个人知识库 PKB，逐件抄录，无外推）：
+- ii-driver-development/2-2《进度笔记：上层调用生态与零拷贝赋能》：VB2_DMABUF/EXPBUF/G_PARM 改造、
+  两份 perf 原始记录、fd 内核实体验证
+- ii-driver-development/3-1-19《Bug：GDMA 停流死锁（RCU CPU Stall）》：短路求值根因、两处位运算缺陷、
+  三处修复与停流时序
+- ii-driver-development/4-1《FPGA 真实比特流联调进度看板》：子单状态与分发关系
+- ii-driver-development/4-2-1《Bug：切外部 SDI 比特流后关流触发 CPU RCU Stall（60s 死锁）》：
+  时间线日志、MSI 全零、调用链、未满足的解决判定标准
+- ii-driver-development/4-2-2《Bug：确认外部 SDI 信号已进 FPGA Channel 0》：四通道轮测、
+  59.95/59.92fps 验算、cb_drop/cb_sent/DMA_BUSY 断点与待验证候选
+演示视频为站内既有媒体，现收在项目资产树 stage5 子目录；正文隐去内部驱动名、
+缺陷内部编号、板卡代号与主机名，引用的内核日志已剥除内部模块前缀，只留通用函数名与寄存器读数。
+RCU Stall 调用栈出自 3-1-19 的完整现场记录，好坏比特流寄存器对比出自 4-2-2-1 的两份 dmesg。
+--></div></div><aside class="article-toc" aria-label="本页大纲" data-pagefind-ignore><p class="article-toc-label">大纲</p><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-零拷贝路径同一块物理内存跨子系统流转">1. 零拷贝路径：同一块物理内存跨子系统流转</a></li><li class="d1"><a href="#两份-perf-记录以及为什么不能直接对比">两份 perf 记录，以及为什么不能直接对比</a></li><li class="d0"><a href="#2-演示四节点一镜到底">2. 演示：四节点一镜到底</a></li><li class="d0"><a href="#3-在途-bug-一关流触发-60-秒-rcu-stall">3. 在途 bug 一：关流触发 60 秒 RCU Stall</a></li><li class="d1"><a href="#31-现象">3.1 现象</a></li><li class="d1"><a href="#32-根因一个短路求值让熔断逻辑变成死代码">3.2 根因：一个短路求值让熔断逻辑变成死代码</a></li><li class="d1"><a href="#33-修复与当前状态">3.3 修复与当前状态</a></li><li class="d0"><a href="#4-在途-bug-二外部信号的帧去哪了">4. 在途 bug 二：外部信号的帧去哪了</a></li><li class="d1"><a href="#41-数学验算信号确实进来了而且就在通道-0">4.1 数学验算：信号确实进来了，而且就在通道 0</a></li><li class="d1"><a href="#42-当前断点100-丢弃零帧送达">4.2 当前断点：100% 丢弃，零帧送达</a></li><li class="d0"><a href="#5-演示不能证明的三件事">5. 演示不能证明的三件事</a></li></ul></aside></div></article><section class="comments" data-pagefind-ignore><h2>评论</h2><p class="hint">用 GitHub 账号登录后发言，评论存储在公开仓的 Discussions 里。</p><script src="https://giscus.app/client.js" data-repo="potterwhite/potterwhite.github.io" data-repo-id="R_kgDOV5hsIw" data-category="General" data-category-id="DIC_kwDOV5hsI84DL2rF" data-mapping="pathname" data-strict="0" data-reactions-enabled="1" data-emit-metadata="0" data-input-position="top" data-theme="dark_dimmed" data-lang="zh-CN" data-loading="lazy" crossorigin="anonymous" async>
+    </script><script>
+      // 深浅色切换后通过 postMessage 同步 giscus 主题（giscus 是跨域 iframe，只吃这套消息）
+      new MutationObserver(() => {
+        const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark_dimmed';
+        const frame = document.querySelector('iframe.giscus-frame');
+        frame?.contentWindow?.postMessage({ giscus: { setConfig: { theme } } }, 'https://giscus.app');
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    </script></section></main><footer><div class="wrap"><div class="foot-row"><div class="foot-links"><a href="/index.xml">RSS 订阅</a><a href="https://github.com/potterwhite" target="_blank" rel="noopener">GitHub</a><a href="https://x.com/potter_whi3340" target="_blank" rel="noopener">X</a><a href="https://huggingface.co/PotterWhite" target="_blank" rel="noopener">HuggingFace</a><a href="/guestbook/">留言板</a></div><div class="foot-meta"><a class="sponsor-foot" href="https://afdian.com/a/potterwhite" target="_blank" rel="noopener" aria-label="赞助我" title="赞助我"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" y1="2" x2="6" y2="4"></line><line x1="10" y1="2" x2="10" y2="4"></line><line x1="14" y1="2" x2="14" y2="4"></line></svg></a><div class="copyright">© 2026 PotterWhite<span class="site-version" title="blog-engine 发版版本">v3.6.0</span></div></div></div></div></footer><nav class="mobile-dock" aria-label="手机端导航"><a href="/portfolio/"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>作品</a><a href="/blog/"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"></path><path d="M9 9h6M9 13h6M9 17h4"></path></svg>博客</a><a href="/about/"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"></path></svg>关于</a><a href="/contact/"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>联系</a><button type="button" id="zoom-out" aria-label="整页缩小，双击复位">A−</button><button type="button" id="zoom-in" aria-label="整页放大，双击复位">A+</button></nav><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.DTREciCy.js"></script></body></html>

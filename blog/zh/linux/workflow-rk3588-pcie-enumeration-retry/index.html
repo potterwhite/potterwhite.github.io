@@ -1,0 +1,155 @@
+<!DOCTYPE html><html lang="zh-cn" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>一个 15 秒的时间窗：RK3588 PCIe 首次枚举失败的取证与内核重试补丁 · PotterWhite</title><meta name="description" content="PCBv2 首上电，RC 对 FPGA 的 PCIe 链路首次枚举失败、LTSSM 全程 0x0。完整记录排除过程、同一份 DTB 的判决实验、比特流加载时间窗的夹逼测定，以及内核里的有限重试补丁。"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="48x48" href="/favicons/favicon-48.png"><link rel="icon" type="image/svg+xml" href="/favicons/logo.svg"><script>
+    try { var t = localStorage.getItem('pw-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+  </script><script>
+    try { var z = parseFloat(localStorage.getItem('pw-zoom')); if (z && z !== 1) document.documentElement.style.zoom = z; } catch (e) {}
+  </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-35CC6ZMK7G"></script><script>(function(){const ga4Id = "G-35CC6ZMK7G";
+
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { window.dataLayer.push(arguments); }
+      gtag('js', new Date());
+      gtag('config', ga4Id, { anonymize_ip: true });
+    })();</script><link rel="stylesheet" href="/_astro/BaseLayout.BQKDXqY1.css"><link rel="stylesheet" href="/_astro/katex.Cp-YI5mj.css"></head><body><header class="topbar"><div class="wrap"><a class="brand" href="/">PotterWhite</a><nav class="nav" aria-label="主导航"><a href="/portfolio/">作品</a><a href="/blog/" aria-current="page">博客</a><a href="/about/">关于</a><a href="/contact/">联系</a></nav><a class="icon-link" href="/search/" aria-label="站内搜索"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></a><button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深浅主题"><svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg><svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></div></header><main class="wrap"><article class="article"><header class="article-head"><h1>一个 15 秒的时间窗：RK3588 PCIe 首次枚举失败的取证与内核重试补丁</h1><div class="article-meta"><time datetime="2026-10-06" class="mono">2026-10-06</time><a class="pill teal" href="/blog/categories/linux/">linux</a><a class="pill teal" href="/blog/categories/bsp/">bsp</a><a class="pill teal" href="/blog/categories/pcie/">pcie</a></div><p class="article-desc">PCBv2 首上电，RC 对 FPGA 的 PCIe 链路首次枚举失败、LTSSM 全程 0x0。完整记录排除过程、同一份 DTB 的判决实验、比特流加载时间窗的夹逼测定，以及内核里的有限重试补丁。</p></header><div class="article-layout"><div class="article-main"><details class="article-toc-inline" data-pagefind-ignore><summary>大纲</summary><nav aria-label="本页大纲"><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-现象首上电的三条-boot-log-事实">1. 现象：首上电的三条 boot log 事实</a></li><li class="d0"><a href="#2-取证把-soc-侧的嫌疑逐个排除">2. 取证：把 SoC 侧的嫌疑逐个排除</a></li><li class="d1"><a href="#21-外部参考时钟已到位">2.1 外部参考时钟已到位</a></li><li class="d1"><a href="#22-rc-软件栈端到端完好">2.2 RC 软件栈端到端完好</a></li><li class="d1"><a href="#23-dts-不用改">2.3 dts 不用改</a></li><li class="d1"><a href="#24-加载-fpga-厂商驱动救不了场">2.4 加载 FPGA 厂商驱动救不了场</a></li><li class="d0"><a href="#3-判决实验同一份-dtb晚一点-probe-就成功">3. 判决实验：同一份 DTB，晚一点 probe 就成功</a></li><li class="d0"><a href="#4-根因两个时间窗错位">4. 根因：两个时间窗错位</a></li><li class="d1"><a href="#41-aifpga-是-sram-型上电是张白纸">4.1 【AI】FPGA 是 SRAM 型，上电是张白纸</a></li><li class="d1"><a href="#42-把配置时间夹逼到-123149-秒">4.2 把配置时间夹逼到 12.3~14.9 秒</a></li><li class="d1"><a href="#43-完整推理链">4.3 完整推理链</a></li><li class="d0"><a href="#5-修复内核有限重试补丁">5. 修复：内核有限重试补丁</a></li><li class="d1"><a href="#为什么是有限重试而不是死等">为什么是有限重试而不是死等</a></li><li class="d0"><a href="#6-验证与收尾">6. 验证与收尾</a></li></ul></nav></details><script type="module">(()=>{let e=document.documentElement;if(e.dataset.pwTocBound)return;e.dataset.pwTocBound=`1`;let t=Array.from(document.querySelectorAll(`[data-pw-toc] a[href^="#"]`));if(!t.length)return;let n=e=>{let t=e.hash.slice(1);try{return decodeURIComponent(t)}catch{return t}},r=Array.from(new Set(t.map(n))).map(e=>document.getElementById(e)).filter(Boolean);if(!r.length)return;let i=document.querySelector(`.article-toc`),a=t.filter(e=>e.closest(`.article-toc`)!==null),o=``,s=e=>{for(let r of t)n(r)===e?r.setAttribute(`aria-current`,`true`):r.removeAttribute(`aria-current`);if(e!==o&&(o=e,i&&i.scrollHeight>i.clientHeight+4)){let t=a.find(t=>n(t)===e);if(t){let e=i.getBoundingClientRect(),n=t.getBoundingClientRect();(n.top<e.top+8||n.bottom>e.bottom-8)&&t.scrollIntoView({block:`nearest`})}}},c=0,l=()=>{c=0;let e=r[0];for(let t of r)if(t.getBoundingClientRect().top<=84)e=t;else break;window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4&&(e=r[r.length-1]),s(e.id)},u=()=>{c||=requestAnimationFrame(l)};window.addEventListener(`scroll`,u,{passive:!0}),window.addEventListener(`resize`,u),document.querySelectorAll(`.article-toc-inline a[href^="#"]`).forEach(e=>{e.addEventListener(`click`,()=>{let t=e.closest(`details`);t&&(t.open=!1)})}),l()})();</script><div class="pw-prose"><blockquote>
+<p>这篇只记录一个 bug：PCBv2 首次上电，RK3588 作为 RC 对接 FPGA（EP）的 PCIe x4 链路<strong>首次枚举失败</strong>，LTSSM 读数全程 <code>0x0</code>。
+调试历时两天（2026-10-05 立案、10-06 破案），最终结论不是硬件损坏，而是两个时间窗错位：FPGA 上电加载比特流需要 12.3~14.9 秒，内核 RC 在 t≈4 秒就开始链路训练、t≈7.6 秒放弃。修复方式是在内核 PCIe 控制器驱动里加有限重试。</p>
+</blockquote>
+<h2 id="1-现象首上电的三条-boot-log-事实">1. 现象：首上电的三条 boot log 事实</h2>
+<p>测试内核是 <code>5.10.198</code>（沿用上一阶段的 debug 内核，含 <code>+++PCIE_HANG_DEBUG+++</code> printk）。boot log 里同时出现三件事：</p>
+<p><strong>事实 1：上一阶段的 DBI 死锁消失了。</strong> PCBv1 在 <code>readl(dbi_base+0x8bc)</code> 死锁，这次两个控制器都正常返回：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[3.900384] dw_pcie_dbi_ro_wr_en() AFTER_READL dev=fe190000.pcie reg=0x8bc val=0xbff40</span></span>
+<span class="line"><span>[3.911376] dw_pcie_dbi_ro_wr_en() AFTER_READL dev=fe150000.pcie reg=0x8bc val=0x77f40</span></span></code></pre>
+<p><strong>事实 2：接网卡的控制器（fe190000）链路正常、枚举成功。</strong></p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[4.163602] rk-pcie fe190000.pcie: PCIe Link up, LTSSM is 0x30011</span></span>
+<span class="line"><span>[4.175664] pci 0004:41:00.0: [1f0a:6801] type 00 class 0x020000</span></span></code></pre>
+<p><strong>事实 3：接 FPGA 的控制器（fe150000，pcie3x4）DBI 能读，但链路训练对端无应答，最终放弃。</strong></p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[4.118056] rk-pcie fe150000.pcie: PCIe Linking... LTSSM is 0x0   (重复多次)</span></span>
+<span class="line"><span>[6.806978] rk-pcie fe150000.pcie: PCIe Link Fail, LTSSM is 0x0, hw_retries=0</span></span></code></pre>
+<p><code>LTSSM=0x0</code> 是 Detect.Quiet：RC 发训练序列后，对端完全无应答。注意 <code>hw_retries=0</code>——原厂驱动在这个状态下直接 <code>break</code>，一次都不重试。</p>
+<p>本轮没有留下示波器波形或现场照片，证据全部是串口 log 和原理图判读。</p>
+<h2 id="2-取证把-soc-侧的嫌疑逐个排除">2. 取证：把 SoC 侧的嫌疑逐个排除</h2>
+<h3 id="21-外部参考时钟已到位">2.1 外部参考时钟已到位</h3>
+<p>上一阶段的结论是 DBI 能读等价于 PHY PLL 已锁定、refclk 已到位（DBI 的 core 寄存器在 PHY 时钟域里，没时钟这笔访问会被 hold 住永不返回）。事实 1 两个控制器 DBI 全通，说明外部 100MHz 参考时钟已经送达 PCIe30 PHY。</p>
+<p>时钟树在原理图上的走向：100MHz 有源晶振 → 四路差分扇出缓冲器，三路输出分别去 SoC port0、port1 和 FPGA。</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage2/p18-refclk-tree-cropped.png" alt="参考时钟树：100MHz 有源晶振经四路扇出缓冲器，分送 SoC 两个端口与 FPGA"></p>
+<h3 id="22-rc-软件栈端到端完好">2.2 RC 软件栈端到端完好</h3>
+<p>事实 2 里网卡在同一个内核、同一套 PCIe 驱动下 link up 并完成枚举。驱动 probe、枚举软件栈不可能有全局性错误，问题只可能出在 fe150000 这一条链路上。</p>
+<h3 id="23-dts-不用改">2.3 dts 不用改</h3>
+<p>硬件是单颗 FPGA 独占 4 lane、单复位，物理上只可能是一条 x4 链路（原理图上 port1 的 lane 从 2 编号而不是 0，四条 lane 落进 FPGA 的连续 SerDes 通道 SD0~SD3）。dts 里 <code>PHY_MODE_PCIE_AGGREGATION</code> 是唯一与硬件匹配的写法，bifurcation 的任何变体都不匹配。</p>
+<h3 id="24-加载-fpga-厂商驱动救不了场">2.4 加载 FPGA 厂商驱动救不了场</h3>
+<p>Lattice 的 lscgdma 驱动是标准 <code>pci_driver</code>，它的 probe 只在设备枚举成功之后才会被 PCI core 调用。LTSSM 训练是两端 PCIe 硬核在 PERST# 释放后纯硬件自动完成的，先于一切软件。设备没枚举出来之前 insmod 只会绑不到设备，无害但无用。</p>
+<p>依赖链是这样的：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>比特流烧录 + DONE 拉高 + 电源轨正常 + PERST# 释放</span></span>
+<span class="line"><span>  → FPGA 内 PCIe 硬 IP 应答 → LTSSM 0x0 → L0</span></span>
+<span class="line"><span>    → 枚举出 1204:xxxx → 此时才轮到 lscgdma 驱动</span></span></code></pre>
+<p>四条嫌疑排除完，链路只剩对端 FPGA 没查。</p>
+<h2 id="3-判决实验同一份-dtb晚一点-probe-就成功">3. 判决实验：同一份 DTB，晚一点 probe 就成功</h2>
+<p>10-06 出现决定性现象。我看原理图的时候，想着不然我手动触发一次，看看怎么样。当然，板子跑的就是同一份内核、同一份 DTB，boot 时 probe 失败，但在系统起来之后（t≈138s）手动走一遍 GPIO 复位脉冲、再重新触发 probe：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span>echo 42 > /sys/class/gpio/export; echo out > /sys/class/gpio/gpio42/direction</span></span>
+<span class="line"><span>echo 0 > /sys/class/gpio/gpio42/value; sleep 0.2; echo 1 > /sys/class/gpio/gpio42/value</span></span>
+<span class="line"><span>echo 42 > /sys/class/gpio/unexport</span></span>
+<span class="line"><span>echo fe150000.pcie > /sys/bus/platform/drivers_probe</span></span></code></pre>
+<p>一次成功：<code>PCIe Link up, LTSSM is 0x130011</code>，枚举出 <code>1204:0002</code>。</p>
+<p>唯一变量是 <strong>probe 发生的时刻</strong>。假设由此成立：FPGA 上电配置没完成时训练必败，配置完成后训练即成。</p>
+<h2 id="4-根因两个时间窗错位">4. 根因：两个时间窗错位</h2>
+<h3 id="41-aifpga-是-sram-型上电是张白纸">4.1 【AI】FPGA 是 SRAM 型，上电是张白纸</h3>
+<p><strong>AI的分析</strong>：这颗 FPGA（Lattice CertusPro-NX 100，封装 BBG484）是 SRAM 工艺：掉电即失配置，每次上电都要从外置 SPI flash 经 Master SPI 自举，把比特流串行搬进内部配置 SRAM，搬完之前 PCIe 硬核不存在。</p>
+<p>原理图上配置链路是一颗 32Mbit 的 SPI flash（ZB25VQ32），DONE/INITN/PROGRAMN 三个配置状态脚全部引出：</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage2/p23-fpga-config-flash-cropped.png" alt="FPGA 配置链路：Master SPI 自举，外置 32Mbit SPI flash，DONE/INITN/PROGRAMN 引出"></p>
+<h3 id="42-把配置时间夹逼到-123149-秒">4.2 把配置时间夹逼到 12.3~14.9 秒</h3>
+<p>把驱动改成重试之后，boot log 给出三个时间点，测出 FPGA 的就绪区间：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[ 7.595] PCIe Link Fail, LTSSM is 0x0, hw_retries=0   （轮询窗口 4.9~7.6s，全程 0x0）</span></span>
+<span class="line"><span>[12.331] PCIe Link Fail, LTSSM is 0x0, hw_retries=1   （轮询窗口 9.9~12.3s，全程 0x0）</span></span>
+<span class="line"><span>[15.008] PCIe Linking... LTSSM is 0x1                  （重试 2，PERST 约 14.9s 释放）</span></span>
+<span class="line"><span>[15.151] PCIe Link up, LTSSM is 0x130011, hw_retries=2</span></span></code></pre>
+<ol>
+<li>重试 1 的窗口内 PERST 已释放、轮询到 12.3s 仍无任何应答 → <strong>12.3s 时 FPGA 未就绪</strong></li>
+<li>重试 2 释放 PERST 后不到 250ms 就从 <code>0x1</code> 训练到 L0 → <strong>14.9s 时 FPGA 已完全就绪，而且响应干脆，不是擦线成功</strong></li>
+<li>所以比特流加载耗时落在开区间 <strong>(12.3s, 14.9s]</strong></li>
+</ol>
+<p>反推加载时钟：约 13 秒搬完约 33Mbit，SPI 时钟 ≈ <strong>2.5MHz</strong>，正好是 Lattice Master SPI 的默认 MCLK——FPGA 工程大概率从来没配过加载时钟。</p>
+<h3 id="43-完整推理链">4.3 完整推理链</h3>
+<ol>
+<li>RC 首次训练窗口是 t≈4~7.6s，FPGA 配置要到 12.3s 之后才完成</li>
+<li>PERST# 打在一颗还没配置完的 FPGA 上，PCIe 硬核不存在，LTSSM 永远停在 Detect.Quiet</li>
+<li>原厂驱动在 LTSSM=0 时直接 <code>break</code> 不重试，等 FPGA 15 秒就绪之后再也没人重新发起训练</li>
+<li>手动重触发之所以成功，是因为那时配置早已完成</li>
+</ol>
+<h2 id="5-修复内核有限重试补丁">5. 修复：内核有限重试补丁</h2>
+<p>只改一个文件：<code>kernel/drivers/pci/controller/dwc/pcie-dw-rockchip.c</code>，三处。</p>
+<p><strong>第一处：重试上限 2 → 20。</strong></p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="c"><code><span class="line"><span>-#define RK_PCIE_ENUM_HW_RETRYIES	2</span></span>
+<span class="line"><span>+#define RK_PCIE_ENUM_HW_RETRYIES	20</span></span></code></pre>
+<p><strong>第二处：失败分支不再 break，LTSSM=0 也进入下一轮。</strong></p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="c"><code><span class="line"><span>		if (ltssm >= 3 &#x26;&#x26; !rk_pcie->is_signal_test) {</span></span>
+<span class="line"><span>			rk_pcie_disable_power(rk_pcie);</span></span>
+<span class="line"><span>			msleep(1000);</span></span>
+<span class="line"><span>			rk_pcie_enable_power(rk_pcie);</span></span>
+<span class="line"><span>		} else {</span></span>
+<span class="line"><span>-			break;</span></span>
+<span class="line"><span>+			// break;</span></span>
+<span class="line"><span>+			msleep(1000);	/* 等慢速 EP（FPGA 配置约 15s），循环顶部自动重发 PERST */</span></span>
+<span class="line"><span>		}</span></span></code></pre>
+<p>不需要写额外的重试代码：<code>rk_pcie_establish_link()</code> 的 for 循环每一轮顶部自带完整 PERST 脉冲（rst_gpio 按住 → <code>msleep(perst_inactive_ms)</code> → 释放），所谓重试就是让循环别 break。一轮预算约 4~5 秒（perst-inactive-ms 1000ms + 100 次 20ms 轮询 + 失败 sleep 1s）。</p>
+<p><strong>第三处：成功日志带重试次数，便于判读是第几次成功。</strong></p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="c"><code><span class="line"><span>				dev_info(pci->dev, "----PCIe Link up, LTSSM is 0x%x, hw_retries=%d\n",</span></span>
+<span class="line"><span>					rk_pcie_readl_apb(rk_pcie, PCIE_CLIENT_LTSSM_STATUS), hw_retries);</span></span></code></pre>
+<h3 id="为什么是有限重试而不是死等">为什么是有限重试而不是死等</h3>
+<table>
+<thead>
+<tr>
+<th>担心的事</th>
+<th>实际行为</th>
+<th>依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>FPGA 一直不上来会死等吗</td>
+<td>不会。20 轮耗尽返回 <code>-EINVAL</code>，kthread 退出，devm 自动释放资源</td>
+<td>函数 return 路径</td>
+</tr>
+<tr>
+<td>失败后还能救吗</td>
+<td>随时 <code>echo fe150000.pcie > /sys/bus/platform/drivers_probe</code> 重新触发完整 probe</td>
+<td>t=138s 实证</td>
+</tr>
+<tr>
+<td>拖慢开机吗</td>
+<td>不拖。probe 在异步 kthread 里跑，platform probe 立即返回，重试期间系统照常启动</td>
+<td><code>kthread_run</code> + boot log</td>
+</tr>
+<tr>
+<td>吃 CPU 吗</td>
+<td>可忽略。轮询是 <code>msleep(20)</code> 睡眠，每轮只做数次 APB 寄存器读</td>
+<td>轮询循环源码</td>
+</tr>
+<tr>
+<td>影响别的控制器吗</td>
+<td>不影响。改动只在失败分支，网卡那种一次成功者走不到</td>
+<td>分支位置</td>
+</tr>
+</tbody>
+</table>
+<p>另外，log 里大约每 10 次 <code>PCIe Linking...</code> 才出现一次 hw_retries，是 <code>dev_info_ratelimited</code> 的打印限流（5 秒 10 条），实际每轮轮询 100 次，不是只试了 10 次。</p>
+<h2 id="6-验证与收尾">6. 验证与收尾</h2>
+<p>补丁后的有效证据就三条：</p>
+<ol>
+<li>冷启动 <code>hw_retries=2</code> link up，LTSSM 终态 <code>0x130011</code>（见 4.2 的 log）</li>
+<li>枚举到厂商设备 ID <code>1204:0002</code>，BAR0/BAR1 正常分配</li>
+<li>多轮冷启动复现一致，没有出现过擦线成功</li>
+</ol>
+<p><strong>AI认为（实际未得到采纳）</strong>：长期根治在 FPGA 侧：提高 Master SPI MCLK（这颗 flash 可跑 50MHz 以上）或打开比特流压缩，把 DONE 时间压到 1 秒以内，原厂驱动（重试上限 2）也能 boot 一把过。内核补丁保留作兜底，没有副作用。</p>
+<!--
+素材来源（个人知识库 PKB，逐件抄录，无外推）：
+- i-bsp/01《Round 2 (PCBv2) 首次上电定位 — 2026-10-05》：三条 boot log、时钟树与 FPGA 配置链路原理图判读、
+  t=138s 手动 reprobe 判决实验、12.3~14.9s 时间窗夹逼、2.5MHz MCLK 反推
+- i-bsp/02《内核补丁：PCIe link 训练失败时有限重试（等慢速 EP 就绪）》：补丁三处落点、每轮时间预算、安全性表
+原理图已裁掉图签只保留电路本体；本轮调试未留下示波器波形或现场照片，正文未假装有。
+--></div></div><aside class="article-toc" aria-label="本页大纲" data-pagefind-ignore><p class="article-toc-label">大纲</p><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-现象首上电的三条-boot-log-事实">1. 现象：首上电的三条 boot log 事实</a></li><li class="d0"><a href="#2-取证把-soc-侧的嫌疑逐个排除">2. 取证：把 SoC 侧的嫌疑逐个排除</a></li><li class="d1"><a href="#21-外部参考时钟已到位">2.1 外部参考时钟已到位</a></li><li class="d1"><a href="#22-rc-软件栈端到端完好">2.2 RC 软件栈端到端完好</a></li><li class="d1"><a href="#23-dts-不用改">2.3 dts 不用改</a></li><li class="d1"><a href="#24-加载-fpga-厂商驱动救不了场">2.4 加载 FPGA 厂商驱动救不了场</a></li><li class="d0"><a href="#3-判决实验同一份-dtb晚一点-probe-就成功">3. 判决实验：同一份 DTB，晚一点 probe 就成功</a></li><li class="d0"><a href="#4-根因两个时间窗错位">4. 根因：两个时间窗错位</a></li><li class="d1"><a href="#41-aifpga-是-sram-型上电是张白纸">4.1 【AI】FPGA 是 SRAM 型，上电是张白纸</a></li><li class="d1"><a href="#42-把配置时间夹逼到-123149-秒">4.2 把配置时间夹逼到 12.3~14.9 秒</a></li><li class="d1"><a href="#43-完整推理链">4.3 完整推理链</a></li><li class="d0"><a href="#5-修复内核有限重试补丁">5. 修复：内核有限重试补丁</a></li><li class="d1"><a href="#为什么是有限重试而不是死等">为什么是有限重试而不是死等</a></li><li class="d0"><a href="#6-验证与收尾">6. 验证与收尾</a></li></ul></aside></div></article><section class="comments" data-pagefind-ignore><h2>评论</h2><p class="hint">用 GitHub 账号登录后发言，评论存储在公开仓的 Discussions 里。</p><script src="https://giscus.app/client.js" data-repo="potterwhite/potterwhite.github.io" data-repo-id="R_kgDOV5hsIw" data-category="General" data-category-id="DIC_kwDOV5hsI84DL2rF" data-mapping="pathname" data-strict="0" data-reactions-enabled="1" data-emit-metadata="0" data-input-position="top" data-theme="dark_dimmed" data-lang="zh-CN" data-loading="lazy" crossorigin="anonymous" async>
+    </script><script>
+      // 深浅色切换后通过 postMessage 同步 giscus 主题（giscus 是跨域 iframe，只吃这套消息）
+      new MutationObserver(() => {
+        const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark_dimmed';
+        const frame = document.querySelector('iframe.giscus-frame');
+        frame?.contentWindow?.postMessage({ giscus: { setConfig: { theme } } }, 'https://giscus.app');
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    </script></section></main><footer><div class="wrap"><div class="foot-row"><div class="foot-links"><a href="/index.xml">RSS 订阅</a><a href="https://github.com/potterwhite" target="_blank" rel="noopener">GitHub</a><a href="https://x.com/potter_whi3340" target="_blank" rel="noopener">X</a><a href="https://huggingface.co/PotterWhite" target="_blank" rel="noopener">HuggingFace</a><a href="/guestbook/">留言板</a></div><div class="foot-meta"><a class="sponsor-foot" href="https://afdian.com/a/potterwhite" target="_blank" rel="noopener" aria-label="赞助我" title="赞助我"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" y1="2" x2="6" y2="4"></line><line x1="10" y1="2" x2="10" y2="4"></line><line x1="14" y1="2" x2="14" y2="4"></line></svg></a><div class="copyright">© 2026 PotterWhite<span class="site-version" title="blog-engine 发版版本">v3.6.0</span></div></div></div></div></footer><nav class="mobile-dock" aria-label="手机端导航"><a href="/portfolio/"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>作品</a><a href="/blog/"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"></path><path d="M9 9h6M9 13h6M9 17h4"></path></svg>博客</a><a href="/about/"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"></path></svg>关于</a><a href="/contact/"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>联系</a><button type="button" id="zoom-out" aria-label="整页缩小，双击复位">A−</button><button type="button" id="zoom-in" aria-label="整页放大，双击复位">A+</button></nav><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.DTREciCy.js"></script></body></html>

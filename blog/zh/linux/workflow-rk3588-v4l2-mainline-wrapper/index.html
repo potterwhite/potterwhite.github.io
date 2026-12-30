@@ -1,0 +1,115 @@
+<!DOCTYPE html><html lang="zh-cn" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>从私有字符设备到标准 /dev/video 节点：一条 PCIe 视频采集驱动的主线化过程 · PotterWhite</title><meta name="description" content="原厂 GDMA 方案只有私有 ioctl 字符设备、帧搬运在用户态。记录先写自研最小 DMA 驱动练手、再把官方引擎进树、最后用 videobuf2 分层封装出标准 V4L2 节点的全过程，含描述符拒单 bug 链与表驱动改造。"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="48x48" href="/favicons/favicon-48.png"><link rel="icon" type="image/svg+xml" href="/favicons/logo.svg"><script>
+    try { var t = localStorage.getItem('pw-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+  </script><script>
+    try { var z = parseFloat(localStorage.getItem('pw-zoom')); if (z && z !== 1) document.documentElement.style.zoom = z; } catch (e) {}
+  </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-35CC6ZMK7G"></script><script>(function(){const ga4Id = "G-35CC6ZMK7G";
+
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { window.dataLayer.push(arguments); }
+      gtag('js', new Date());
+      gtag('config', ga4Id, { anonymize_ip: true });
+    })();</script><link rel="stylesheet" href="/_astro/BaseLayout.BQKDXqY1.css"><link rel="stylesheet" href="/_astro/katex.Cp-YI5mj.css"></head><body><header class="topbar"><div class="wrap"><a class="brand" href="/">PotterWhite</a><nav class="nav" aria-label="主导航"><a href="/portfolio/">作品</a><a href="/blog/" aria-current="page">博客</a><a href="/about/">关于</a><a href="/contact/">联系</a></nav><a class="icon-link" href="/search/" aria-label="站内搜索"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></a><button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深浅主题"><svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg><svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></div></header><main class="wrap"><article class="article"><header class="article-head"><h1>从私有字符设备到标准 /dev/video 节点：一条 PCIe 视频采集驱动的主线化过程</h1><div class="article-meta"><time datetime="2026-10-24" class="mono">2026-10-24</time><a class="pill teal" href="/blog/categories/linux/">linux</a><a class="pill teal" href="/blog/categories/bsp/">bsp</a><a class="pill teal" href="/blog/categories/v4l2/">v4l2</a></div><p class="article-desc">原厂 GDMA 方案只有私有 ioctl 字符设备、帧搬运在用户态。记录先写自研最小 DMA 驱动练手、再把官方引擎进树、最后用 videobuf2 分层封装出标准 V4L2 节点的全过程，含描述符拒单 bug 链与表驱动改造。</p></header><div class="article-layout"><div class="article-main"><details class="article-toc-inline" data-pagefind-ignore><summary>大纲</summary><nav aria-label="本页大纲"><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-起点原厂交付物长什么样">1. 起点：原厂交付物长什么样</a></li><li class="d0"><a href="#2-练习件先自己写一遍最小-dma-驱动">2. 练习件：先自己写一遍最小 DMA 驱动</a></li><li class="d1"><a href="#21-终点摔倒单发工单的必然结局">2.1 “终点摔倒”：单发工单的必然结局</a></li><li class="d1"><a href="#22-错误态会跨-insmod-延续">2.2 错误态会跨 insmod 延续</a></li><li class="d1"><a href="#23-dvv-拒单缺一个-completed-bit">2.3 DVV 拒单：缺一个 COMPLETED bit</a></li><li class="d0"><a href="#3-官方包进树先证明数据通路完好">3. 官方包进树：先证明数据通路完好</a></li><li class="d0"><a href="#4-mvp把标准-v4l2-节点拼出来">4. MVP：把标准 V4L2 节点拼出来</a></li><li class="d1"><a href="#41-videobuf2-的四个生命周期回调">4.1 videobuf2 的四个生命周期回调</a></li><li class="d1"><a href="#42-三层结构">4.2 三层结构</a></li><li class="d1"><a href="#43-真机验收">4.3 真机验收</a></li><li class="d0"><a href="#5-表驱动与多通道">5. 表驱动与多通道</a></li><li class="d0"><a href="#6-一个登记挂账的隐患">6. 一个登记挂账的隐患</a></li></ul></nav></details><script type="module">(()=>{let e=document.documentElement;if(e.dataset.pwTocBound)return;e.dataset.pwTocBound=`1`;let t=Array.from(document.querySelectorAll(`[data-pw-toc] a[href^="#"]`));if(!t.length)return;let n=e=>{let t=e.hash.slice(1);try{return decodeURIComponent(t)}catch{return t}},r=Array.from(new Set(t.map(n))).map(e=>document.getElementById(e)).filter(Boolean);if(!r.length)return;let i=document.querySelector(`.article-toc`),a=t.filter(e=>e.closest(`.article-toc`)!==null),o=``,s=e=>{for(let r of t)n(r)===e?r.setAttribute(`aria-current`,`true`):r.removeAttribute(`aria-current`);if(e!==o&&(o=e,i&&i.scrollHeight>i.clientHeight+4)){let t=a.find(t=>n(t)===e);if(t){let e=i.getBoundingClientRect(),n=t.getBoundingClientRect();(n.top<e.top+8||n.bottom>e.bottom-8)&&t.scrollIntoView({block:`nearest`})}}},c=0,l=()=>{c=0;let e=r[0];for(let t of r)if(t.getBoundingClientRect().top<=84)e=t;else break;window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4&&(e=r[r.length-1]),s(e.id)},u=()=>{c||=requestAnimationFrame(l)};window.addEventListener(`scroll`,u,{passive:!0}),window.addEventListener(`resize`,u),document.querySelectorAll(`.article-toc-inline a[href^="#"]`).forEach(e=>{e.addEventListener(`click`,()=>{let t=e.closest(`details`);t&&(t.open=!1)})}),l()})();</script><div class="pw-prose"><blockquote>
+<p>这篇记录一个封装任务：把原厂只提供私有字符设备的 PCIe 采集方案，包装成 Linux 标准视频节点。
+时间跨度 2026-10-07 到 10 月底。中间先写了一个自研最小 DMA 驱动当练习件，跑通数据通路后封存；正式交付件基于官方引擎做三层封装，对外只暴露标准 V4L2 接口。</p>
+</blockquote>
+<h2 id="1-起点原厂交付物长什么样">1. 起点：原厂交付物长什么样</h2>
+<p>设备枚举信息沿用 bring-up 阶段的结论：EP <code>1204:0002</code>，BAR0 16KB（寄存器）+ BAR1 4KB，Gen2 x4，GDMA IP 版本 v1.0.14，通道 0 能力寄存器 <code>CH0_CAP=0x1</code>——只有 C2H（设备到主机），没有 H2C。</p>
+<p>原厂 Linux 包（lscgdma v1.0.8，基于 Xilinx XDMA 参考驱动改的，约 1.1 万行）加载后出现 15 个字符设备：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>gdma0_control / gdma0_user / gdma0_events_0~7 / gdma0_channel_0~3</span></span></code></pre>
+<p>它和标准视频驱动完全是两套语义：</p>
+<ol>
+<li>通道节点没有 mmap，<code>read()</code> 就是 C2H、<code>write()</code> 就是 H2C，驱动自己 pin 住用户 buffer 建散列表</li>
+<li>帧搬运由用户态程序发起，一帧一次系统调用</li>
+<li>没有 <code>/dev/video*</code>，FFmpeg、v4l2-ctl 这一整个生态都接不上</li>
+</ol>
+<p>交付要求恰好相反：要标准 V4L2 节点，要能进现有视频工具链。</p>
+<h2 id="2-练习件先自己写一遍最小-dma-驱动">2. 练习件：先自己写一遍最小 DMA 驱动</h2>
+<p>正式动官方包之前，先以 Windows 版 GDMA 源码为硬件层蓝本，自己写了一个最小驱动，目标只有一个：从 FPGA 抓一帧数据下来。</p>
+<p>阶梯分六步，每步一个提交：probe 读版本 → coherent 内存分配 → 填描述符启动引擎 → 判决打印 → hexdump 看数据 → mmap 导出到用户态存文件。</p>
+<p>动手前先看原厂 demo 自己抓回来的东西：转出来的图近乎全黑，只剩细密竖纹；hexdump 里整段缓冲全是零。数据通路到底通没通，谁也说不清。这就是练习件要回答的第一个问题。</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/lattice-demo-black-frame.png" alt="原厂 demo 抓出的帧：近乎全黑，只剩细密竖纹"></p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/hexdump-zero-buffer-1.png" alt="hexdump 取证一：偏移 0x35000 起的缓冲段全部为零"></p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/hexdump-zero-buffer-2.png" alt="hexdump 取证二：直到段尾 0x400000（END）仍然全零"></p>
+<p>这一轮真正值钱的是一串 bug。挑三个记录。</p>
+<h3 id="21-终点摔倒单发工单的必然结局">2.1 “终点摔倒”：单发工单的必然结局</h3>
+<p>第一次 4MB 传输，引擎状态读出来是这样：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>STATUS(0x1008)  = 0x00000000   # BUSY=0，引擎已停</span></span>
+<span class="line"><span>C2H_CNT(0x100c) = 0x00410000   # 完成计数 0x41 = 65</span></span>
+<span class="line"><span>ERROR_SRC       = 0x00100001   # 描述符非法 + RC 回 UR</span></span></code></pre>
+<p>4MB ÷ 64KB = 64，前 64 次完成说明数据全搬完了。第 65 次：引擎按工单的 <code>next=0</code> 去总线地址 0 取下一张工单，非法，报错停摆。</p>
+<p>根因是流式源不停推数据，单发工单设计必然在终点摔倒。环形工单链才是正解，但当时官方包已经在途，这条没有自己继续做。</p>
+<h3 id="22-错误态会跨-insmod-延续">2.2 错误态会跨 insmod 延续</h3>
+<p>rmmod 再 insmod，完成计数冻结在旧值，引擎对新的 RUN 命令毫无反应。</p>
+<p>实测结论：FPGA 寄存器状态不随驱动重载消失，驱动重载不等于硬件复位，只有 reboot 时的 PERST# 能把引擎打回出厂态。后来所有测试流程都从 reboot 开始，就是这里立的规矩。</p>
+<h3 id="23-dvv-拒单缺一个-completed-bit">2.3 DVV 拒单：缺一个 COMPLETED bit</h3>
+<p>最绕的一个。工单下发瞬间 <code>ERROR=0x1</code>（DVV 描述符校验失败），引擎压根没接单，之前”搬完摔倒”的模型整个作废。</p>
+<p>杀手实验是把目的地址挪到已经验证可读的工单页、再故意对调 64 位地址字段，两个嫌疑先后排除，最后对照参考实现逐位抠工单 control 字段，发现缺了主机本该自己设置的 COMPLETED 请求位：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>0xABC00001（缺 bit1）→ 拒单</span></span>
+<span class="line"><span>0xABC00003（MAGIC | COMPLETED | STOP）→ 一次通过</span></span></code></pre>
+<p>通过当天的验收数据：4MB 共 262144 个 128bit 节拍，262119 拍严格 +1 零误码；25 个”错误”全部落在 160KB 整数倍边界上，是 FPGA 生成器自己周期性归零，不是传输错误。</p>
+<p>练习件到此封存。官方 Linux 包到位后，项目决策是生产以官方包为基座，不重复造 ring。</p>
+<h2 id="3-官方包进树先证明数据通路完好">3. 官方包进树：先证明数据通路完好</h2>
+<p>官方包是 out-of-tree 写法，进内核树只踩了两个编译坑：父级 Makefile 漏加目录导致 Kbuild 不下钻；用户态 app 在 GCC 13 下缺一个 <code>#include &#x3C;cstddef></code>。</p>
+<p>上板 insmod 一次成功，15 个节点齐全，MSI 布设日志正常。接着用官方 app 复现 4MB 抓取，原来的校验脚本却报 262143 拍全错。</p>
+<p>这次不是数据坏了，是脚本假设过期：旧比特流的生成器是”每 16 字节低 4 字节放 u32 计数”，新比特流换成了朴素 u16 计数流（每 2 字节加 1）。按新规则手工逐拍判读，262144 拍全部对得上公式，只有 4 拍异常，间隔恒为 64KB（正好等于 IP 的 FRAME_SIZE），残影在 FPGA 源头，主机 DMA 通路健康。</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/hexdump-u16-counter-64kb.png" alt="u16 计数流的 hexdump：偏移 0x3dfff0 处出现孤立的 1ff9，前后拍均为 fff8 序列，异常拍落在 64KB 边界"></p>
+<p>这条经验后来反复用：校验工具和被测对象之间永远隔着一层格式假设，全错时先怀疑假设。</p>
+<h2 id="4-mvp把标准-v4l2-节点拼出来">4. MVP：把标准 V4L2 节点拼出来</h2>
+<p>正式封装参照两个”零件库”：内核自带的 <code>v4l2-skeleton.c</code> 给 V4L2 骨架，官方驱动的 <code>cdev_sgdma.c</code> 给真实 DMA 肌肉。</p>
+<p>单帧尺寸先锁死物理常数：1920×1080 YUYV，<code>4,147,200</code> 字节。</p>
+<h3 id="41-videobuf2-的四个生命周期回调">4.1 videobuf2 的四个生命周期回调</h3>
+<ol>
+<li><code>queue_setup</code>：向框架报备单帧大小和平面数</li>
+<li><code>buf_queue</code>：buffer 挂上待搬链表，唤醒搬运线程</li>
+<li><code>start_streaming</code>：清帧序号，<code>kthread_run</code> 启动搬运工</li>
+<li><code>stop_streaming</code>：停线程，没来得及搬的 buffer 逐个以 <code>VB2_BUF_STATE_ERROR</code> 还给框架</li>
+</ol>
+<h3 id="42-三层结构">4.2 三层结构</h3>
+<ol>
+<li>下层 EP-HAL：对接官方引擎，屏蔽字符设备细节</li>
+<li>中层 kthread：待搬链表非空就取 buffer、提散列表、提交 DMA、完成后交卷</li>
+<li>上层 V4L2：ioctl 路由表 + 格式协商，对外是标准节点</li>
+</ol>
+<p>缓冲区管理的六个 ioctl（reqbufs/qbuf/dqbuf/streamon/streamoff/querybuf）一个都不用自己写，挂内核现成的 <code>vb2_ioctl_*</code> 通用函数，框架自动转发到四个回调。这是选 V4L2 而不是继续包装私有接口的主要原因。</p>
+<h3 id="43-真机验收">4.3 真机验收</h3>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="bash"><code><span class="line"><span>v4l2-ctl -d /dev/video44 \</span></span>
+<span class="line"><span>  --set-fmt-video=width=1920,height=1080,pixelformat=YUYV \</span></span>
+<span class="line"><span>  --stream-mmap --stream-count=1 --stream-to frame0.raw</span></span></code></pre>
+<p>文件大小精确等于 4,147,200 字节，MVP 闭环。把这一帧按约定的 YUYV 1920×1080 转成 PNG，竖八彩条完整，第一次从标准 <code>/dev/video</code> 节点拿到了可辨认的画面。</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/first-v4l2-colorbar-frame.png" alt="MVP 验收帧：经标准 V4L2 节点抓出的第一帧彩条，1920×1080 YUYV 转 PNG"></p>
+<h2 id="5-表驱动与多通道">5. 表驱动与多通道</h2>
+<p>MVP 里格式是写死的，第二个迭代把”死宏硬桩”改成表驱动：建一张格式配置表，<code>enum_fmt/g_fmt/try_fmt/s_fmt</code> 四个门神全部查表应答，非标尺寸在 <code>try_fmt</code> 里吸附回合法值，新增格式只动表、不动逻辑。</p>
+<p>多通道架构随后展开：一张卡统多条流，每个通道持有独立的格式账本与缓冲区链表，probe 时一次性装出 8 个视频节点（<code>/dev/video44</code> 到 <code>video47</code> 对外可见，其余为通道预留），挂在同一个 PCI 总线父设备下。隔离性测试里两个通道分别设 1080P 和 720P，各自读数互不覆盖。</p>
+<p>动态尺寸的闭环也落了实物：一次 720P 抓流落盘 1,843,200 字节，正好等于 1280×720×2，说明帧大小不再是写死的 1080P 宏，而是运行时协商出来的。下图是这次非 1080P 抓流转出的彩条帧。</p>
+<p><img src="/2026/rk3588-pcie-bringup/stage3/dynamic-720p-colorbar-frame.png" alt="动态协商的 720P 抓流转出的彩条帧，尺寸在运行时确定而非编译期写死"></p>
+<h2 id="6-一个登记挂账的隐患">6. 一个登记挂账的隐患</h2>
+<p>封装期发现一处缓冲区所有权冲突，当时没有爆，但如实记成 known issue。</p>
+<p>中层提交 DMA 时给官方引擎传的是 <code>dma_mapped=0</code>，意思是”这块散列表我没映射，你来”。引擎传完会顺手 <code>dma_unmap_sg</code> 并把 <code>sgt->nents</code> 清零。可 videobuf2-dma-sg 分配的 buffer 本来就由框架映射过、还要循环复用：</p>
+<ol>
+<li>当下没崩，靠的是引擎每次都用 <code>orig_nents</code> 重新映射，且这颗 RC 当前没开 IOMMU，重复 map/unmap 只刷了 cache</li>
+<li>一旦改成 <code>dma_mapped=1</code>，被清零的 <code>nents</code> 会让第二轮直接 <code>-EIO</code> 永久断流</li>
+<li>开 IOMMU 后，重复映射/解映射可能触发页表计数异常</li>
+</ol>
+<p>规避方案明确（由 vb2 统一管理映射，固定传 1），随后续收口阶段处理，没有在 MVP 里混做。</p>
+<!--
+素材来源（个人知识库 PKB，逐件抄录，无外推）：
+- ii-driver-development/1-1《自写 GDMA 驱动学习记录》：六步阶梯、BUG-1~6 链（终点摔倒/错误态跨 insmod/DVV 拒单）、
+  262144 拍验收与 160KB 周期归零、封存决策
+- ii-driver-development/1-2《官方 lscgdma 驱动移植调试记录》：15 节点模型、进树编译坑、u16 生成器判读、
+  262144 拍 4 异常的 64KB 边界定位
+- ii-driver-development/2-1《PCIe V4L2 抓图驱动通关指南（MVP 拼图手册）》：vb2 四回调、三层结构、
+  4,147,200 字节单帧验收命令
+- ii-driver-development/2-1-1《Bug 归档：vb2-dma-sg 与 lscgdma 的 dma_mapped 参数所有权冲突隐患》
+- ii-driver-development/2-2《进度笔记：表驱动协商矩阵与多通道并发》：四门神改造与 8 节点拓扑
+正文隐去内部驱动名、板卡代号与主机名。配图六张均抄自 PKB 同项目 assets 与全局附件：
+原厂 demo 黑帧与两张全零 hexdump、u16 计数流 64KB 边界异常 hexdump 出自 1-1/1-2 的原始取证，
+两张彩条帧分别是 MVP 首帧与动态 720P 协商的落盘转图；无视频素材，未硬凑。
+--></div></div><aside class="article-toc" aria-label="本页大纲" data-pagefind-ignore><p class="article-toc-label">大纲</p><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-起点原厂交付物长什么样">1. 起点：原厂交付物长什么样</a></li><li class="d0"><a href="#2-练习件先自己写一遍最小-dma-驱动">2. 练习件：先自己写一遍最小 DMA 驱动</a></li><li class="d1"><a href="#21-终点摔倒单发工单的必然结局">2.1 “终点摔倒”：单发工单的必然结局</a></li><li class="d1"><a href="#22-错误态会跨-insmod-延续">2.2 错误态会跨 insmod 延续</a></li><li class="d1"><a href="#23-dvv-拒单缺一个-completed-bit">2.3 DVV 拒单：缺一个 COMPLETED bit</a></li><li class="d0"><a href="#3-官方包进树先证明数据通路完好">3. 官方包进树：先证明数据通路完好</a></li><li class="d0"><a href="#4-mvp把标准-v4l2-节点拼出来">4. MVP：把标准 V4L2 节点拼出来</a></li><li class="d1"><a href="#41-videobuf2-的四个生命周期回调">4.1 videobuf2 的四个生命周期回调</a></li><li class="d1"><a href="#42-三层结构">4.2 三层结构</a></li><li class="d1"><a href="#43-真机验收">4.3 真机验收</a></li><li class="d0"><a href="#5-表驱动与多通道">5. 表驱动与多通道</a></li><li class="d0"><a href="#6-一个登记挂账的隐患">6. 一个登记挂账的隐患</a></li></ul></aside></div></article><section class="comments" data-pagefind-ignore><h2>评论</h2><p class="hint">用 GitHub 账号登录后发言，评论存储在公开仓的 Discussions 里。</p><script src="https://giscus.app/client.js" data-repo="potterwhite/potterwhite.github.io" data-repo-id="R_kgDOV5hsIw" data-category="General" data-category-id="DIC_kwDOV5hsI84DL2rF" data-mapping="pathname" data-strict="0" data-reactions-enabled="1" data-emit-metadata="0" data-input-position="top" data-theme="dark_dimmed" data-lang="zh-CN" data-loading="lazy" crossorigin="anonymous" async>
+    </script><script>
+      // 深浅色切换后通过 postMessage 同步 giscus 主题（giscus 是跨域 iframe，只吃这套消息）
+      new MutationObserver(() => {
+        const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark_dimmed';
+        const frame = document.querySelector('iframe.giscus-frame');
+        frame?.contentWindow?.postMessage({ giscus: { setConfig: { theme } } }, 'https://giscus.app');
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    </script></section></main><footer><div class="wrap"><div class="foot-row"><div class="foot-links"><a href="/index.xml">RSS 订阅</a><a href="https://github.com/potterwhite" target="_blank" rel="noopener">GitHub</a><a href="https://x.com/potter_whi3340" target="_blank" rel="noopener">X</a><a href="https://huggingface.co/PotterWhite" target="_blank" rel="noopener">HuggingFace</a><a href="/guestbook/">留言板</a></div><div class="foot-meta"><a class="sponsor-foot" href="https://afdian.com/a/potterwhite" target="_blank" rel="noopener" aria-label="赞助我" title="赞助我"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" y1="2" x2="6" y2="4"></line><line x1="10" y1="2" x2="10" y2="4"></line><line x1="14" y1="2" x2="14" y2="4"></line></svg></a><div class="copyright">© 2026 PotterWhite<span class="site-version" title="blog-engine 发版版本">v3.6.0</span></div></div></div></div></footer><nav class="mobile-dock" aria-label="手机端导航"><a href="/portfolio/"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>作品</a><a href="/blog/"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"></path><path d="M9 9h6M9 13h6M9 17h4"></path></svg>博客</a><a href="/about/"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"></path></svg>关于</a><a href="/contact/"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>联系</a><button type="button" id="zoom-out" aria-label="整页缩小，双击复位">A−</button><button type="button" id="zoom-in" aria-label="整页放大，双击复位">A+</button></nav><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.DTREciCy.js"></script></body></html>

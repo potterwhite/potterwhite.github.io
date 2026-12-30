@@ -1,0 +1,179 @@
+<!DOCTYPE html><html lang="zh-cn" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>第 121 帧的悬崖：一次帧率从 60 喷到 290 的 ring buffer 收口 · PotterWhite</title><meta name="description" content="采集流前 120 帧稳定 59.99fps，第 121 帧起帧间隔塌缩到 4.2ms、帧率喷到约 290fps。记录假说收敛、ring buffer 路线的双向判决逻辑、v1.0.11 移植四步、槽位窗口算术与四轮 240 帧验收。"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" type="image/png" sizes="48x48" href="/favicons/favicon-48.png"><link rel="icon" type="image/svg+xml" href="/favicons/logo.svg"><script>
+    try { var t = localStorage.getItem('pw-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+  </script><script>
+    try { var z = parseFloat(localStorage.getItem('pw-zoom')); if (z && z !== 1) document.documentElement.style.zoom = z; } catch (e) {}
+  </script><script async src="https://www.googletagmanager.com/gtag/js?id=G-35CC6ZMK7G"></script><script>(function(){const ga4Id = "G-35CC6ZMK7G";
+
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { window.dataLayer.push(arguments); }
+      gtag('js', new Date());
+      gtag('config', ga4Id, { anonymize_ip: true });
+    })();</script><link rel="stylesheet" href="/_astro/BaseLayout.BQKDXqY1.css"><link rel="stylesheet" href="/_astro/katex.Cp-YI5mj.css"></head><body><header class="topbar"><div class="wrap"><a class="brand" href="/">PotterWhite</a><nav class="nav" aria-label="主导航"><a href="/portfolio/">作品</a><a href="/blog/" aria-current="page">博客</a><a href="/about/">关于</a><a href="/contact/">联系</a></nav><a class="icon-link" href="/search/" aria-label="站内搜索"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg></a><button class="theme-toggle" id="theme-toggle" type="button" aria-label="切换深浅主题"><svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg><svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg></button></div></header><main class="wrap"><article class="article"><header class="article-head"><h1>第 121 帧的悬崖：一次帧率从 60 喷到 290 的 ring buffer 收口</h1><div class="article-meta"><time datetime="2026-12-11" class="mono">2026-12-11</time><a class="pill teal" href="/blog/categories/linux/">linux</a><a class="pill teal" href="/blog/categories/bsp/">bsp</a><a class="pill teal" href="/blog/categories/v4l2/">v4l2</a></div><p class="article-desc">采集流前 120 帧稳定 59.99fps，第 121 帧起帧间隔塌缩到 4.2ms、帧率喷到约 290fps。记录假说收敛、ring buffer 路线的双向判决逻辑、v1.0.11 移植四步、槽位窗口算术与四轮 240 帧验收。</p></header><div class="article-layout"><div class="article-main"><details class="article-toc-inline" data-pagefind-ignore><summary>大纲</summary><nav aria-label="本页大纲"><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-悬崖第-121-帧准时喷发">1. 悬崖：第 121 帧准时喷发</a></li><li class="d0"><a href="#2-取证三个假说怎么一个个死掉">2. 取证：三个假说怎么一个个死掉</a></li><li class="d0"><a href="#3-判决思路为什么-ring-buffer-是不败证人">3. 判决思路：为什么 ring buffer 是不败证人</a></li><li class="d0"><a href="#4-双版本对决v108-为什么非升不可">4. 双版本对决：v1.0.8 为什么非升不可</a></li><li class="d0"><a href="#5-移植四步与两个实锤坑">5. 移植四步与两个实锤坑</a></li><li class="d1"><a href="#51-槽位-16-为什么失败一道窗口算术">5.1 槽位 16 为什么失败：一道窗口算术</a></li><li class="d1"><a href="#52-原厂索引回绕-bug第-9-帧开始失控">5.2 原厂索引回绕 bug：第 9 帧开始失控</a></li><li class="d0"><a href="#6-判决标准与四轮验收">6. 判决标准与四轮验收</a></li><li class="d1"><a href="#欠账挂在台面上">欠账，挂在台面上</a></li></ul></nav></details><script type="module">(()=>{let e=document.documentElement;if(e.dataset.pwTocBound)return;e.dataset.pwTocBound=`1`;let t=Array.from(document.querySelectorAll(`[data-pw-toc] a[href^="#"]`));if(!t.length)return;let n=e=>{let t=e.hash.slice(1);try{return decodeURIComponent(t)}catch{return t}},r=Array.from(new Set(t.map(n))).map(e=>document.getElementById(e)).filter(Boolean);if(!r.length)return;let i=document.querySelector(`.article-toc`),a=t.filter(e=>e.closest(`.article-toc`)!==null),o=``,s=e=>{for(let r of t)n(r)===e?r.setAttribute(`aria-current`,`true`):r.removeAttribute(`aria-current`);if(e!==o&&(o=e,i&&i.scrollHeight>i.clientHeight+4)){let t=a.find(t=>n(t)===e);if(t){let e=i.getBoundingClientRect(),n=t.getBoundingClientRect();(n.top<e.top+8||n.bottom>e.bottom-8)&&t.scrollIntoView({block:`nearest`})}}},c=0,l=()=>{c=0;let e=r[0];for(let t of r)if(t.getBoundingClientRect().top<=84)e=t;else break;window.innerHeight+window.scrollY>=document.documentElement.scrollHeight-4&&(e=r[r.length-1]),s(e.id)},u=()=>{c||=requestAnimationFrame(l)};window.addEventListener(`scroll`,u,{passive:!0}),window.addEventListener(`resize`,u),document.querySelectorAll(`.article-toc-inline a[href^="#"]`).forEach(e=>{e.addEventListener(`click`,()=>{let t=e.closest(`details`);t&&(t.open=!1)})}),l()})();</script><div class="pw-prose"><blockquote>
+<p>这篇记录一个帧率 bug 的完整收口：冷启动抓流前两秒一切正常，第 121 帧准时失速。
+调试从 2026-10-29 立案到 2026-12-11 关闭，最终用 ring buffer 换心收口。判决标准是开工前定死的，结案数据全部来自原始日志，没有事后改写。</p>
+</blockquote>
+<h2 id="1-悬崖第-121-帧准时喷发">1. 悬崖：第 121 帧准时喷发</h2>
+<p>期望是 1080P YUYV 固定 60fps，单帧 4,147,200 字节。实测两件事：</p>
+<ol>
+<li>冷启动（重载驱动后首跑）：前 120 帧稳定 <code>59.99 fps</code>，从第 121 帧开始断崖式跃升到约 290fps，净荷吞吐约 1.2GB/s，贴近 Gen2 x4 的有效带宽极限</li>
+<li>不重载驱动再抓一次：没有前两秒正常期了，从第 1 帧起就满速喷。只有 rmmod/insmod（或硬件复位）能让现象复位</li>
+</ol>
+<p>裸字符设备 app 的计时日志把突变点钉得更死。前 120 次 read 每次约 16.6ms，第 121 次突然变成 4.2ms：</p>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>#120: CLOCK_MONOTONIC 0.016583877 sec. read 4147200/4147200 bytes</span></span>
+<span class="line"><span>#121: CLOCK_MONOTONIC 0.004249292 sec. read 4147200/4147200 bytes</span></span>
+<span class="line"><span>#122: CLOCK_MONOTONIC 0.015109210 sec. read 4147200/4147200 bytes</span></span>
+<span class="line"><span>#123: CLOCK_MONOTONIC 0.004390751 sec. read 4147200/4147200 bytes</span></span></code></pre>
+<p>这条复现路径没有 V4L2、没有落盘、没有 GUI，所以 host 磁盘反压、VB2 断流这类嫌疑从一开始就被削掉了一半。</p>
+<h2 id="2-取证三个假说怎么一个个死掉">2. 取证：三个假说怎么一个个死掉</h2>
+<p>立案时列了三条假说，不预设立场：</p>
+<table>
+<thead>
+<tr>
+<th align="left">假说</th>
+<th align="left">内容</th>
+<th align="left">结局</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left">A</td>
+<td align="left">FPGA 发送端状态机（TxEn）锁死在使能态</td>
+<td align="left">存活，成为主假说</td>
+</tr>
+<tr>
+<td align="left">B</td>
+<td align="left">host 侧磁盘回写/调度抖动反压</td>
+<td align="left">证伪：裸字符设备同样复现；纯内存轮转不落盘也复现</td>
+</tr>
+<tr>
+<td align="left">C</td>
+<td align="left">GDMA IP 对包尾 tlast 失步进入流式直通</td>
+<td align="left">被官方选型指南削弱：C2H 模式下 tlast 被忽略，帧边界只按字节数判</td>
+</tr>
+</tbody>
+</table>
+<p>手里还有两张硬牌：</p>
+<ol>
+<li><strong>软复位可恢复。</strong> 代码核查定位到 probe 路径会对公共寄存器 <code>COMM_CONTROL</code>（0x014）做一次 5ms 的 <code>GLOBAL_RESET</code>。故障态能被软复位清掉，说明它驻留在可复位的硬件逻辑里，不在 host 内存</li>
+<li><strong>突发期是帧间空隙消失的连续喷流。</strong> 正常节拍 16.6ms，突发期 4.2ms，帧本身的字节数一个不少，丢的是帧之间的定时</li>
+</ol>
+<p>FPGA 的帧定时器参考计数 <code>REF_FRAME_TIMER=2083333</code>，按 125MHz 主频算正好 60Hz。定时器没丢，喷的是发送使能——指向 A 的味更浓了，但 ARM 侧拿不到 RTL，只能设计责任划分上双向都赢的实验。</p>
+<h2 id="3-判决思路为什么-ring-buffer-是不败证人">3. 判决思路：为什么 ring buffer 是不败证人</h2>
+<p>当时的主线用法（mode 0）是每一帧重新构造描述符、敲门铃、启停引擎，两次 ioctl 之间存在无描述符空窗。对方工程师若要辩解，仍可咬住”host 提交不及时诱发反压”。</p>
+<p>ring buffer（mode 1）把这个借口物理消除：描述符一次编程、首尾相接，引擎硬件自动绕圈。发车之后 host 没有任何逐帧动作，只旁观计数。</p>
+<ul>
+<li>帧率稳定：反压竞态机理成立，ring 同时就是产品出路</li>
+<li>悬崖照旧：host 零动作硬件仍自发突变，责任只能画在 FPGA/IP 侧</li>
+</ul>
+<p>还有一个结构性细节：官方用户态 demo 把 ring 退出条件写死成 64 帧，而悬崖在第 121 帧——stock 程序在悬崖发生之前必然退出，根本不具备观测能力，必须自己做按墙钟跑的观测工具。</p>
+<p>自研探针路线（练习册 S0–S6）做到一半，原厂新包 v1.0.11 配合原厂参考采集程序在彩条比特流上 ring 出图 395 帧，跨过了 121 帧悬崖点。排期不允许双线并行，探针在 2026-11-14 整体冻结，解冻条件写进归档：新主线若在产品比特流上败诉，回探针的判决矩阵续做。</p>
+<h2 id="4-双版本对决v108-为什么非升不可">4. 双版本对决：v1.0.8 为什么非升不可</h2>
+<p>同一参考程序、同一板卡，两个驱动版本对照：</p>
+<table>
+<thead>
+<tr>
+<th align="left">组合</th>
+<th align="left">结果</th>
+<th align="left">判决依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left">v1.0.11 + 参考程序</td>
+<td align="left">通过</td>
+<td align="left">16 缓冲映射成功，ring 出图 395 帧，收车全返回 0</td>
+</tr>
+<tr>
+<td align="left">v1.0.8 + 参考程序</td>
+<td align="left">失败</td>
+<td align="left">Start 路径调 <code>IOCTL_GDMA_FLUSH_CHANNEL</code>，v1.0.8 没这个 ioctl，<code>rv=-22</code>（EINVAL），0 帧</td>
+</tr>
+</tbody>
+</table>
+<p>语义 diff（忽略行尾噪声）确认 v1.0.11 的关键增量：</p>
+<ol>
+<li>新增 FLUSH 通道能力：先停 Run Control 再 Channel Reset，运行中 flush 直接返回 <code>-EBUSY</code></li>
+<li>新增 ring 专用提交接口，一次武装整环后立即返回，硬件自循环</li>
+<li>ring 冻屏修复被编译成唯一路径（<code>GDMA_FIX_RING_BUF_CRASH</code> 固化），没有开关退回旧行为</li>
+<li>ring 启动前逐缓冲做 <code>dma_sync_sg_for_device</code>，专门照顾非 cache coherent 主机</li>
+</ol>
+<p>v1.0.11 是硬需求，不是偏好。</p>
+<p>v1.0.11 + 参考程序这次 ring 出图留下了一段实拍：物理监视器上是 FPGA 内部彩条流，紫色测试块逐帧上移，画面持续跨过第 121 帧悬崖点，直到 395 帧正常收车，没有出现 290fps 突发对应的撕裂或跳帧。</p>
+<figure class="pw-figure">
+<video controls preload="metadata" playsinline src="/2026/rk3588-pcie-bringup/stage4/ring-mode-sdi-monitor-colorbar.mp4"></video>
+<figcaption>ring 模式实拍（v1.0.11）：内部彩条流在物理监视器上持续出图，紫色测试块逐帧上移；素材裁掉了设备边框与机身标签，只保留屏幕画面。</figcaption>
+</figure>
+<h2 id="5-移植四步与两个实锤坑">5. 移植四步与两个实锤坑</h2>
+<p>2026-11-16 路线裁决三条：ring 常开、收帧模型换心、版本搬运以编译通过为度。实施分四步：建池 → 开环 → kthread 换心 → 停环拆池。过程踩了两个值得记的坑。</p>
+<h3 id="51-槽位-16-为什么失败一道窗口算术">5.1 槽位 16 为什么失败：一道窗口算术</h3>
+<p>ring 槽位宏设成 16，<code>VIDIOC_STREAMON</code> 直接 <code>-EINVAL</code>；改成 8 一次通过。</p>
+<p>单通道虚拟地址窗口是引擎按通道硬切的，实测每通道 32MiB：</p>
+<table>
+<thead>
+<tr>
+<th align="right">槽位数</th>
+<th align="right">总占用（单帧 4,147,200B）</th>
+<th align="left">对 32MiB 窗口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="right">16</td>
+<td align="right">66,355,200 B（约 63.3MiB）</td>
+<td align="left">超出近一倍，拦截</td>
+</tr>
+<tr>
+<td align="right">8</td>
+<td align="right">33,177,600 B（约 31.6MiB）</td>
+<td align="left">严丝合缝，富余 368KiB</td>
+</tr>
+</tbody>
+</table>
+<p>原厂字符设备路径不做总大小校验，越界后用取模硬折返回 0 地址，源码里自己留了 <code>// ? here seems some problem.</code> 的注释。自研 HAL 从第一行就做硬校验，主动拦住了这个跨通道越界。8 槽在 60fps 下相当于 133ms 的缓冲深度，抗调度抖动足够。</p>
+<h3 id="52-原厂索引回绕-bug第-9-帧开始失控">5.2 原厂索引回绕 bug：第 9 帧开始失控</h3>
+<p>逐帧推演 ring 索引更新代码，发现原厂把取模分母写错了变量：本该用固定槽位数（8），写成了单调递增的累计帧计数。</p>
+<p>前 8 帧在 <code>[0..7]</code> 内递增，被 else 分支掩盖；第 9 帧该从 7 绕回 0 时，判断条件 <code>8 >= 9</code> 不成立，从此只走 else 单调递增，再也不回绕。这是登记在案的原厂缺陷，自研层的索引推进按模运算重写，没有沿用这段逻辑。</p>
+<h2 id="6-判决标准与四轮验收">6. 判决标准与四轮验收</h2>
+<p>开工时定的线，原文保留两条：</p>
+<ol>
+<li>长抓必须跨过第 121 帧/约 2 秒悬崖点；冷态（重载驱动首跑）与热态（不重载二次抓流）各三轮</li>
+<li>通过线：全程稳定 60fps，无 290fps 突发、无丢帧；失败线：悬崖照旧，探针解冻、FAE 工单重启</li>
+</ol>
+<p>2026-12-11 结案取证，四轮每轮 240 帧（冷 1 + 热 3），三个口径同时看：</p>
+<ol>
+<li><strong>内核心跳</strong>：每轮 <code>total=60/120/180/240</code>，恒定 60fps，无突发</li>
+<li><strong>收车寄存器</strong>：四轮全部 <code>cb_sent=0xf0</code>（240 帧全交付）、<code>cb_drop=0</code>、<code>cb_bp=0</code></li>
+<li><strong>用户态读数</strong>：前三轮 <code>60.00 fps</code>；热态末轮 59.97/59.98/59.99——同期内核心跳仍是 60 且 drop 为 0，定性为用户态测量窗口抖动，不是丢帧</li>
+</ol>
+<pre class="astro-code none" style="background-color:;color:; overflow-x: auto;" tabindex="0" data-language="plaintext"><code><span class="line"><span>[19018.548274] ch0 heartbeat: 60 fps (total=60)</span></span>
+<span class="line"><span>[19019.548317] ch0 heartbeat: 60 fps (total=120)</span></span>
+<span class="line"><span>[19020.548378] ch0 heartbeat: 60 fps (total=180)</span></span>
+<span class="line"><span>[19021.548394] ch0 heartbeat: 60 fps (total=240)</span></span>
+<span class="line"><span>[19021.548836] channel-[0] regs: cb_sent=0x000000f0 |cb_drop=0x00000000 |cb_bp=0x00000000</span></span></code></pre>
+<p>比特流身份经 <code>bar1_read_CB_ID=cb040200</code> 核实，四轮同源，没有混用数据。</p>
+<h3 id="欠账挂在台面上">欠账，挂在台面上</h3>
+<p>原判决以产品视频比特流为前提，本阶段跑的是 FPGA 内部彩条流，这个前提不具备。因此对应的产品流验收不在本阶宣告通过，整体移交外部信号联调阶段；原计划冷热各三轮，冷态欠的 2 轮一并并入下一阶段的验收条件。</p>
+<!--
+素材来源（个人知识库 PKB，逐件抄录，无外推）：
+- ii-driver-development/2-2-1《Bug：抓到的帧率不正确》：121 帧悬崖现象、裸字符设备复现日志、三假说与实验矩阵
+- ii-driver-development/3-1-8《归档：自研探针路线冻结》：两张硬牌（GLOBAL_RESET 可恢复/4.2ms 喷流）、
+  ring 双向判决力、stock 64 帧退出闸门、冻结条件
+- ii-driver-development/3-1-9《驱动差异：lscgdma v1.0.8 vs v1.0.11》：FLUSH ioctl、ring 提交接口、
+  崩溃修复固化、语义 diff 规模
+- ii-driver-development/3-1-11《阶段 2 实施步骤：V4L2 接 ring》：路线裁决三条与四步施工
+- ii-driver-development/3-1-17《Bug：Ring Buffer 数量约束分析》：32MiB 窗口算术与 16/8 槽对照
+- ii-driver-development/3-1-21《Bug：RingBuffer 索引轮转控制与原厂 bug 推演》：第 9 帧不回绕推演
+- ii-driver-development/3-1《进度看板：ring 移植与稳定帧率验收》：判决标准原文、四轮 240 帧三口径证据、
+  冷态欠账移交
+正文隐去内部驱动名、板卡代号与主机名；文字证据形态为 dmesg 与用户态计时日志。
+实拍视频一段，抄自 PKB 同项目 assets 的 ring 模式出图录像，入站前裁掉顶部手写标签与左右设备边框、
+剥离音轨，只保留屏幕彩条画面；FPGA 端 RTL 源码截图不公开，未入站。
+--></div></div><aside class="article-toc" aria-label="本页大纲" data-pagefind-ignore><p class="article-toc-label">大纲</p><ul class="article-toc-list" data-pw-toc><li class="d0"><a href="#1-悬崖第-121-帧准时喷发">1. 悬崖：第 121 帧准时喷发</a></li><li class="d0"><a href="#2-取证三个假说怎么一个个死掉">2. 取证：三个假说怎么一个个死掉</a></li><li class="d0"><a href="#3-判决思路为什么-ring-buffer-是不败证人">3. 判决思路：为什么 ring buffer 是不败证人</a></li><li class="d0"><a href="#4-双版本对决v108-为什么非升不可">4. 双版本对决：v1.0.8 为什么非升不可</a></li><li class="d0"><a href="#5-移植四步与两个实锤坑">5. 移植四步与两个实锤坑</a></li><li class="d1"><a href="#51-槽位-16-为什么失败一道窗口算术">5.1 槽位 16 为什么失败：一道窗口算术</a></li><li class="d1"><a href="#52-原厂索引回绕-bug第-9-帧开始失控">5.2 原厂索引回绕 bug：第 9 帧开始失控</a></li><li class="d0"><a href="#6-判决标准与四轮验收">6. 判决标准与四轮验收</a></li><li class="d1"><a href="#欠账挂在台面上">欠账，挂在台面上</a></li></ul></aside></div></article><section class="comments" data-pagefind-ignore><h2>评论</h2><p class="hint">用 GitHub 账号登录后发言，评论存储在公开仓的 Discussions 里。</p><script src="https://giscus.app/client.js" data-repo="potterwhite/potterwhite.github.io" data-repo-id="R_kgDOV5hsIw" data-category="General" data-category-id="DIC_kwDOV5hsI84DL2rF" data-mapping="pathname" data-strict="0" data-reactions-enabled="1" data-emit-metadata="0" data-input-position="top" data-theme="dark_dimmed" data-lang="zh-CN" data-loading="lazy" crossorigin="anonymous" async>
+    </script><script>
+      // 深浅色切换后通过 postMessage 同步 giscus 主题（giscus 是跨域 iframe，只吃这套消息）
+      new MutationObserver(() => {
+        const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark_dimmed';
+        const frame = document.querySelector('iframe.giscus-frame');
+        frame?.contentWindow?.postMessage({ giscus: { setConfig: { theme } } }, 'https://giscus.app');
+      }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    </script></section></main><footer><div class="wrap"><div class="foot-row"><div class="foot-links"><a href="/index.xml">RSS 订阅</a><a href="https://github.com/potterwhite" target="_blank" rel="noopener">GitHub</a><a href="https://x.com/potter_whi3340" target="_blank" rel="noopener">X</a><a href="https://huggingface.co/PotterWhite" target="_blank" rel="noopener">HuggingFace</a><a href="/guestbook/">留言板</a></div><div class="foot-meta"><a class="sponsor-foot" href="https://afdian.com/a/potterwhite" target="_blank" rel="noopener" aria-label="赞助我" title="赞助我"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 8h1a4 4 0 1 1 0 8h-1"></path><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path><line x1="6" y1="2" x2="6" y2="4"></line><line x1="10" y1="2" x2="10" y2="4"></line><line x1="14" y1="2" x2="14" y2="4"></line></svg></a><div class="copyright">© 2026 PotterWhite<span class="site-version" title="blog-engine 发版版本">v3.6.0</span></div></div></div></div></footer><nav class="mobile-dock" aria-label="手机端导航"><a href="/portfolio/"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>作品</a><a href="/blog/"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"></path><path d="M9 9h6M9 13h6M9 17h4"></path></svg>博客</a><a href="/about/"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"></circle><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"></path></svg>关于</a><a href="/contact/"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>联系</a><button type="button" id="zoom-out" aria-label="整页缩小，双击复位">A−</button><button type="button" id="zoom-in" aria-label="整页放大，双击复位">A+</button></nav><script type="module" src="/_astro/BaseLayout.astro_astro_type_script_index_0_lang.DTREciCy.js"></script></body></html>
